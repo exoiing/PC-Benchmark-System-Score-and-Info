@@ -21,9 +21,11 @@ from pc_benchmark import REFERENCE, TESTS, UNITS
 APP_DIR = Path(sys.executable if getattr(sys, "frozen", False)
                else __file__).resolve().parent
 MAX_SCORE = 10_000
-ACCENT, HOVER = "#6366f1", "#4f46e5"
-BACK = ("#f1f5f9", "#0f172a")
-PANEL = ("#ffffff", "#1e293b")
+ACCENT, HOVER = "#3b82f6", "#2563eb"
+BACK = ("#f4f6fa", "#0b0f17")
+PANEL = ("#ffffff", "#141a26")
+TRACK = ("#e2e8f0", "#252e40")
+SOFT = ("#e8f0fe", "#1b2740")
 TEXT = ("#0f172a", "#f8fafc")
 MUTED = ("#64748b", "#94a3b8")
 HISTORY = APP_DIR / "history.json"
@@ -135,22 +137,67 @@ def system_info():
     ]
 
 
+def animate(widget, setter, start, end, step=1):
+    """Ease from start to end over about a third of a second."""
+    eased = 1 - (1 - step / 20) ** 3
+    setter(start + (end - start) * eased)
+    if step < 20:
+        widget.after(16, animate, widget, setter, start, end, step + 1)
+
+
+class Gauge(tk.Canvas):
+    """Circular total score."""
+
+    def __init__(self, master, scale):
+        super().__init__(master, highlightthickness=0)
+        self.value = 0
+        self.resize(scale)
+
+    def resize(self, scale):
+        self.size = int(190 * scale)
+        self.configure(width=self.size, height=self.size)
+        self.draw(self.value)
+
+    def draw(self, value):
+        self.value = value
+        dark = ctk.get_appearance_mode() == "Dark"
+        self.delete("all")
+        self.configure(bg=PANEL[dark])
+        edge, middle = self.size * 0.08, self.size / 2
+        box = (edge, edge, self.size - edge, self.size - edge)
+        self.create_oval(*box, outline=TRACK[dark], width=edge)
+        if value > 0:
+            self.create_arc(*box, start=90, style="arc", outline=ACCENT, width=edge,
+                            extent=-359.9 * min(value / MAX_SCORE, 1))
+        self.create_text(middle, middle - edge / 2, fill=TEXT[dark],
+                         text=f"{value:,.0f}" if value else "--",
+                         font=("Segoe UI", -int(self.size * 0.18), "bold"))
+        self.create_text(middle, middle + self.size * 0.15, fill=MUTED[dark],
+                         text=f"of {MAX_SCORE:,}",
+                         font=("Segoe UI", -int(self.size * 0.07)))
+
+    def show_score(self, score):
+        animate(self, self.draw, self.value, score)
+
+
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("PC Benchmark")
-        self.geometry("760x640")
+        self.geometry("900x700")
         self.configure(fg_color=BACK)
         self.messages = queue.Queue()
         self.cancel = threading.Event()
         self.run_buttons, self.latest, self.pending = [], {}, None
         self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
 
         sidebar = ctk.CTkFrame(self, width=190, corner_radius=0, fg_color=PANEL)
-        sidebar.grid(row=0, column=0, sticky="ns")
-        ctk.CTkLabel(sidebar, text="PC Bench",
-                     font=("Segoe UI", 22, "bold")).pack(padx=20, pady=20)
+        sidebar.grid(row=0, column=0, rowspan=2, sticky="ns")
+        ctk.CTkLabel(sidebar, text="PCBenchmark",
+                     font=("Segoe UI", 20, "bold")).pack(padx=18, pady=(24, 0))
+        ctk.CTkLabel(sidebar, text="Performance suite", text_color=MUTED,
+                     font=("Segoe UI", 12)).pack(pady=(0, 18))
         self.nav = {}
         for name in ("Benchmark", "History", "Compare", "Monitor",
                      "Tips", "System Info", "Settings"):
@@ -189,36 +236,51 @@ class App(ctk.CTk):
             ctk.CTkLabel(card, text=label, width=110, anchor="w").pack(
                 side="left", padx=12, pady=10)
             ctk.CTkLabel(card, text=value, anchor="w").pack(side="left")
+        self.header = ctk.CTkLabel(self, anchor="w", text_color=TEXT,
+                                   font=("Segoe UI", 24, "bold"))
+        self.header.grid(row=0, column=1, sticky="ew", padx=28, pady=(16, 0))
         self.show("Benchmark")
+        self.attributes("-alpha", 0.0)
+        self.after(150, animate, self, lambda a: self.attributes("-alpha", a), 0, 1)
         self.after(100, self.poll)
         if platform.system() == "Windows":
             self.after(200, lambda: self.state("zoomed"))  # open maximized
 
     def build_benchmark(self, page):
-        hero = ctk.CTkFrame(page, fg_color=ACCENT, corner_radius=20)
+        hero = ctk.CTkFrame(page, fg_color=PANEL, corner_radius=18)
         hero.pack(fill="x", pady=(0, 12))
-        self.total = ctk.CTkLabel(hero, text="Ready", text_color="white",
-                                  font=("Segoe UI", 34, "bold"))
-        self.total.pack(fill="x", padx=12, pady=14, ipady=6)
+        self.gauge = Gauge(hero, self.settings["scale"])
+        self.gauge.pack(pady=(16, 4))
+        self.total = ctk.CTkLabel(hero, text="Ready", text_color=MUTED,
+                                  font=("Segoe UI", 15))
+        self.total.pack(fill="x", padx=12, pady=(0, 12), ipady=4)
         self.score_bars = {}
+        grid = ctk.CTkFrame(page, fg_color="transparent")
+        grid.pack(fill="x")
+        grid.grid_columnconfigure((0, 1), weight=1, uniform="card")
         self.cards = {}
         for name, _ in TESTS:
-            card = ctk.CTkFrame(page, fg_color=PANEL, corner_radius=14)
-            card.pack(fill="x", pady=5)
-            meter = ctk.CTkProgressBar(card, height=6, progress_color=ACCENT)
-            meter.set(0)
-            meter.pack(side="bottom", fill="x", padx=16, pady=(0, 10))
-            self.score_bars[name] = meter
-            single = ctk.CTkButton(card, text="Run", width=54, fg_color=ACCENT,
-                                   hover_color=HOVER,
+            index = len(self.cards)
+            card = ctk.CTkFrame(grid, fg_color=PANEL, corner_radius=14)
+            card.grid(row=index // 2, column=index % 2, sticky="nsew",
+                      padx=5, pady=5)
+            top = ctk.CTkFrame(card, fg_color="transparent")
+            top.pack(fill="x", padx=14, pady=(10, 0))
+            ctk.CTkLabel(top, text=name, font=("Segoe UI", 15, "bold")).pack(side="left")
+            single = ctk.CTkButton(top, text="Run", width=52, height=26,
+                                   fg_color=SOFT, text_color=TEXT, hover_color=TRACK,
                                    command=lambda n=name: self.start(n))
-            single.pack(side="right", padx=(0, 12))
+            single.pack(side="right")
             self.run_buttons.append(single)
-            ctk.CTkLabel(card, text=name, font=("Segoe UI", 15, "bold")).pack(
-                side="left", padx=16, pady=8)
             self.cards[name] = ctk.CTkLabel(card, text=f"- / {MAX_SCORE:,}",
-                                            text_color=MUTED)
-            self.cards[name].pack(side="right", padx=12)
+                                            text_color=MUTED, anchor="w",
+                                            justify="left", wraplength=230)
+            self.cards[name].pack(fill="x", padx=14, pady=4)
+            meter = ctk.CTkProgressBar(card, height=6, progress_color=ACCENT,
+                                       fg_color=TRACK)
+            meter.set(0)
+            meter.pack(fill="x", padx=14, pady=(0, 12))
+            self.score_bars[name] = meter
         self.bests = ctk.CTkLabel(page, text="", justify="left")
         self.bar = ctk.CTkProgressBar(page, progress_color=ACCENT)
         self.bar.set(0)
@@ -344,11 +406,13 @@ class App(ctk.CTk):
         self.settings["scale"] = float(value)
         ctk.set_widget_scaling(float(value))
         self.chart.configure(height=int(220 * float(value)))
+        self.gauge.resize(float(value))
         self.save_settings()
 
     def set_mode(self, value):
         self.settings["mode"] = value
         ctk.set_appearance_mode(value)
+        self.gauge.draw(self.gauge.value)
         self.save_settings()
 
     def save_settings(self):
@@ -437,7 +501,11 @@ class App(ctk.CTk):
             active = key == name
             button.configure(fg_color=ACCENT if active else "transparent",
                              text_color="white" if active else TEXT)
-        self.pages[name].grid(row=0, column=1, sticky="nsew", padx=20, pady=20)
+        self.pages[name].grid(row=1, column=1, sticky="nsew", padx=20, pady=(8, 20))
+        if hasattr(self, "header"):
+            self.header.configure(text=name)
+        else:
+            self.after_idle(lambda: self.header.configure(text=name))
         if name == "History":
             self.refresh_history()
             self.draw_chart()
@@ -476,6 +544,8 @@ class App(ctk.CTk):
         for name, _ in tests:
             self.cards[name].configure(text=f"- / {MAX_SCORE:,}")
             self.score_bars[name].set(0)
+        if only is None:
+            self.gauge.show_score(0)
         for button in self.run_buttons:
             button.configure(state="disabled")
         self.run_button.configure(state="disabled")
@@ -527,7 +597,8 @@ class App(ctk.CTk):
             self.total.configure(text="Incomplete")
             return
         total = round(sum(scores) / len(scores))
-        self.total.configure(text=f"Score: {total:,} / {MAX_SCORE:,}")
+        self.total.configure(text="Total score")
+        self.gauge.show_score(total)
         runs = load_history()
         if runs is not None:
             runs.append({"date": time.strftime("%Y-%m-%d %H:%M"), "total": total,
@@ -544,9 +615,10 @@ class App(ctk.CTk):
             if kind == "card":
                 self.cards[data[0]].configure(text=data[1])
             elif kind == "score":
-                self.score_bars[data[0]].set(data[1] / MAX_SCORE)
+                bar = self.score_bars[data[0]]
+                animate(self, bar.set, 0, data[1] / MAX_SCORE)
             elif kind == "bar":
-                self.bar.set(data[0])
+                animate(self, self.bar.set, self.bar.get(), data[0])
             else:
                 self.finish(*data)
         self.after(100, self.poll)
